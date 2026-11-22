@@ -18,8 +18,8 @@ dev = [
     "h5py-stubs>=0.1.2",
     "types-pywin32>=312",
     "mypy>=2.4",
-    "ruff",
-    "ty>=0.0.84",
+    "ruff>=0.17",
+    "ty>=0.0.107",
     "scipy-stubs>=1.18.1.1",
 ]
 
@@ -81,7 +81,7 @@ dynamic-function-decorator-return = "error"
 missing-type-argument = "error"
 possibly-unresolved-reference = "warn"
 unsound-assignment = "error"
-unsound-return-statement = "error"
+unsound-return = "error"
 unsound-yield = "error"
 unsupported-dynamic-base = "warn"
 

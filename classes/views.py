@@ -360,19 +360,18 @@ class SpecView(FigureView):
         if fit_key != "rawdata":
             fit = self.spectra.fits[fit_key]
             xfit = self.spectra.x[fit.xrange]
-            bkg = fit.bkg(self.spectra.coords, len(self.spectra.y))
+            bkg_result = fit.bkg(self.spectra.coords, len(self.spectra.y))
 
-            for peak in fit.peaks.values():
-                if peak.func.is_bkg:
-                    params = [param[self.spectra.coords] for param in peak.params.values()]
+            for bkg in fit.bkgs.values():
+                params = [param[self.spectra.coords] for param in bkg.params.values()]
 
-                    if not any(np.isnan(param) for param in params):
-                        bkg[fit.xrange] += peak.ydata(xfit, self.spectra.coords)
+                if not any(np.isnan(param) for param in params):
+                    bkg_result[fit.xrange] += bkg.ydata(xfit, self.spectra.coords)
 
         else:
-            bkg = self.spectra.bkg.copy()
+            bkg_result = self.spectra.bkg.copy()
 
-        return bkg
+        return bkg_result
 
     def _create_plot(self) -> None:
         self.xlabels = {"nm": "λ (nm)", "eV": "E (eV)", "1/cm": r"Raman Shift (cm⁻¹)"}
@@ -478,17 +477,16 @@ class SpecView(FigureView):
             yfit: NDArray[np.float32] = np.zeros_like(xfit)
 
             for peak, peak_plot in zip(fit.peaks.values(), self.fit_peaks.values(), strict=True):
-                if not peak.func.is_bkg:
-                    ypeak = peak.ydata(xfit, spec.coords)
-                    yfit += ypeak
+                ypeak = peak.ydata(xfit, spec.coords)
+                yfit += ypeak
 
-                    if not spec.bkg_active:
-                        bkg = np.zeros_like(bkg)
+                if not spec.bkg_active:
+                    bkg = np.zeros_like(bkg)
 
-                    peak_plot.update(
-                        verts=get_verts(xfit, ypeak, bkg),
-                        label_text=peak.name,
-                        label_coords=self.get_label_coords(peak, xdata=xfit))
+                peak_plot.update(
+                    verts=get_verts(xfit, ypeak, bkg),
+                    label_text=peak.name,
+                    label_coords=self.get_label_coords(peak, xdata=xfit))
 
             if spec.bkg_active:
                 yfit += bkg

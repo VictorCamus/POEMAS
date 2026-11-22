@@ -436,7 +436,7 @@ class ParamsOp(SpecWindow):
                                     "left_bracket": "(", "right_bracket": ")"}
         self._create_widgets()
 
-        for op, value in op_dict.items():
+        for i, (op, value) in enumerate(op_dict.items()):
             widget = Widget(
                 key=op,
                 var_type=str,
@@ -446,6 +446,7 @@ class ParamsOp(SpecWindow):
                 setter=self.add_operator,
             )
 
+            widget.add(op_frame, row=i % 2, col=i // 2)
             cast("dict[str, Widget[str]]", self.widgets)[op] = widget
 
         self.widgets["expr"] = Widget(
@@ -459,8 +460,9 @@ class ParamsOp(SpecWindow):
 
         self.widgets["add_par"] = Widget(
             key="add_par",
-            init="Afegir paràmetre",
+            init="Afegir",
             widget="button",
+            widget_kwargs={"width": 12},
             setter=self.add_parameter,
         )
         self.widgets["add_par"].add(self.control_frame, row=row + 2, col=0)
@@ -647,7 +649,7 @@ class ParamsOp(SpecWindow):
         peak = fit.peaks[par.peak_ref]
 
         data = peak.get_parameter(par.parameter)
-        dim = fit.config[peak.ref].params[par.parameter].dim
+        dim = fit.peak_config[peak.ref].params[par.parameter].dim
 
         au = 1 if dim == 0 else 0
 

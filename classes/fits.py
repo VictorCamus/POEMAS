@@ -5,17 +5,17 @@ from copy import deepcopy
 from dataclasses import replace
 from functools import partial
 from tkinter import messagebox
-from tkinter.ttk import Frame, Label
-from typing import TYPE_CHECKING, Literal, TypedDict, cast
+from tkinter.ttk import Frame, Label, LabelFrame
+from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict, cast
 
 import numpy as np
 from lmfit import Parameters, minimize
 
-from classes.data import FitData, PeakData, PeakDataConfig
+from classes.data import BkgConfig, BkgData, ElementConfig, FitData, PeakConfig, PeakData
 from classes.views import PeakView
 from drawing.plots import PEAK_COLORS, get_verts
 from process.basics import find_nearest
-from process.mathfuncs import DEFAULT_FUNCS, linear_combination
+from process.mathfuncs import linear_combination
 from process.statistics import get_r2
 from window.builder import BaseWindow
 from window.widgets import Progress, Widget
@@ -29,26 +29,28 @@ if TYPE_CHECKING:
     from process.mathfuncs import DefaultParameter
 
 
-type FitSpecKey = Literal["name", "add", "fit", "r2", "remove", "fit_map"]
+type FitSpecKey = Literal["name", "add_peak", "add_bkg", "fit", "r2", "remove_peak", "remove_bkg", "fit_map"]
 
 
 class FitSpecWidgets(TypedDict):
     """Ginys de la finestra d'ajust."""
 
     name: Widget[str]
-    add: Widget[str]
+    add_peak: Widget[str]
+    add_bkg: Widget[str]
     fit: Widget[str]
     r2: Widget[str]
-    remove: Widget[str]
+    remove_peak: Widget[str]
+    remove_bkg: Widget[str]
     fit_map: Widget[str]
 
 
-class PeakSpecWidgets(TypedDict):
+class ElementSpecWidgets(TypedDict):
     """Ginys de la classe PeakSpec."""
 
     name: Widget[str]
     function: Widget[str]
-    unique: Widget[bool]
+    unique: NotRequired[Widget[bool]]
 
 
 class ParSpecWidgets(TypedDict):
@@ -60,14 +62,12 @@ class ParSpecWidgets(TypedDict):
     vary: Widget[bool]
 
 
-class PeakSpec(PeakDataConfig):
-    """Controla la creació dels requadres destinats a l'operació amb pics de l'ajust."""
+class ElementSpec(ElementConfig):
+    """Controla la creació dels requadres destinats a l'operació amb elements de l'ajust."""
 
-    widgets: PeakSpecWidgets
+    widgets: ElementSpecWidgets
 
-    def __init__(self, config: PeakDataConfig, frame: Frame,
-                update_label: Callable[[str, str, float], None],
-                update_func_plot: Callable[[str, bool, bool], None],
+    def __init__(self, config: ElementConfig, frame: Frame,
                 refresh_plot: Callable[[], None]) -> None:
         """Crea un nou requadre per a un pic o fons de la funció.
 
@@ -75,19 +75,12 @@ class PeakSpec(PeakDataConfig):
             Configuració del pic
         frame: Frame
             Nou requadre dins de la finestra principal
-        update_label: Callable[[str, str, float], None]
-            Funció que s'activa quan es canvia el nom del pic
-        update_func_plot: Callable[[str, bool, bool], None]
-            Funció que s'activa quan es canvia la funció del pic
         refresh_plot: Callable[[], None]
             Actualització genèrica de la gràfica
 
         """
         super().__init__(**vars(config))
-
         self.frame = frame
-        self.update_label = update_label
-        self.update_func_plot = update_func_plot
         self.refresh_plot = refresh_plot
 
         self.par_widgets: dict[str, ParSpecWidgets] = {}
@@ -96,41 +89,29 @@ class PeakSpec(PeakDataConfig):
         self._create_parameters()
 
     def _create_widgets(self) -> None:
-        self.widgets: PeakSpecWidgets = {
+        keys = self.FUNCTIONS.keys()
+
+        self.widgets: ElementSpecWidgets = {
             "name": Widget(
                 key="name",
                 var_type=str,
                 init=self.name,
                 widget="entry",
                 widget_kwargs={"width": 8},
-                setter=self,
-                mode="attr",
+                setter=self.update_name,
             ),
             "function": Widget(
                 key="function",
                 var_type=str,
                 init=self.function,
                 widget="cb",
-                widget_kwargs={"options": DEFAULT_FUNCS.keys(), "width": 10},
+                widget_kwargs={"options": keys, "width": 10},
                 setter=self.update_func,
-            ),
-            "unique": Widget(
-                key="unique",
-                var_type=bool,
-                init=self.unique,
-                text="Resoluble:",
-                widget="checkbutton",
-                setter=self,
-                mode="attr",
             ),
         }
 
         self.widgets["name"].add(self.frame, row=0, col=0)
         self.widgets["function"].add(self.frame, row=0, col=1)
-        self.widgets["unique"].add(self.frame, row=0, col=2, columnspan=2)
-
-        if self.func.is_bkg:
-            self.widgets["unique"].config(state="disabled")
 
         # Capçalera dels paràmetres
         Label(self.frame, text="Value").grid(row=1, column=1)
@@ -223,18 +204,10 @@ class PeakSpec(PeakDataConfig):
     def _rebuild_parameters(self) -> None:
         """Reconstrueix els paràmetres de la nova funció seleccionada."""
         self._clear_parameters()
-
-        if self.func.is_bkg:
-            self.unique = False
-            self.widgets["unique"].set(False)
-            self.widgets["unique"].config(state="disabled")
-        else:
-            self.widgets["unique"].config(state="normal")
-
         self._create_parameters()
 
     def update_name(self, name: str) -> None:
-        """Actualitza el nom del pic i l'etiqueta sobre el gràfic, si no és fons.
+        """Actualitza el nom del pic.
 
         Parameters
         ----------
@@ -243,8 +216,6 @@ class PeakSpec(PeakDataConfig):
 
         """
         self.name = name
-        if not self.func.is_bkg:
-            self.update_label(self.ref, name, self.params["x0"].value)
 
     def update_func(self, func: str) -> None:
         """Actualitza la funció i conserva els paràmetres que siguen compatibles.
@@ -255,11 +226,10 @@ class PeakSpec(PeakDataConfig):
             Funció triada
 
         """
-        old_bkg = self.func.is_bkg
         self.update_function(func)
 
         self._rebuild_parameters()
-        self.update_func_plot(self.ref, old_bkg, self.func.is_bkg)
+        self.refresh_plot()
 
     def update_value(self, value: float, par: DefaultParameter) -> None:
         """Actualitza el valor del paràmetre i la gràfica.
@@ -274,6 +244,58 @@ class PeakSpec(PeakDataConfig):
         """
         par.value = value
         self.refresh_plot()
+
+
+class PeakSpec(ElementSpec, PeakConfig):
+    """Gestiona els paràmetres i ginys d'un pic."""
+
+    def __init__(self,
+        config: PeakConfig,
+        frame: Frame,
+        refresh_plot: Callable[[], None],
+        update_label: Callable[[str, str, float], None]) -> None:
+        """Afig l'opció d'actualitzar l'etiqueta i fer el pic únic.
+
+        Parameters
+        ----------
+        config: PeakDataConfig:
+            Configuració del pic
+        frame: Frame
+            Nou requadre dins de la finestra principal
+        refresh_plot: Callable[[], None]
+            Actualització genèrica de la gràfica
+        update_label: Callable[[str, str, float], None]
+            Funció que s'activa quan es canvia el nom del pic
+
+        """
+        self.update_label = update_label
+        super().__init__(config, frame, refresh_plot)
+
+        self.widgets["unique"] = Widget(
+                key="unique",
+                var_type=bool,
+                init=self.unique,
+                text="Resoluble:",
+                widget="checkbutton",
+                setter=self,
+                mode="attr")
+        self.widgets["unique"].add(self.frame, row=0, col=2, columnspan=2)
+
+    def update_name(self, name: str) -> None:
+        """Actualitza l'etiqueta a banda del nom de la funció.
+
+        Parameters
+        ----------
+        name: str
+            Nom nou del pic
+
+        """
+        self.name = name
+        self.update_label(self.ref, name, self.params["x0"].value)
+
+
+class BkgSpec(ElementSpec, BkgConfig):
+    """Gestiona els paràmetres i ginys d'un fons."""
 
 
 class FitSpec(BaseWindow):
@@ -301,25 +323,37 @@ class FitSpec(BaseWindow):
         self.main_frame.pack_configure(fill="none", expand=False)
         self.control_frame.pack_configure(side="top", anchor="w")
         self.peaks: dict[str, PeakSpec] = {}
+        self.bkgs: dict[str, BkgSpec] = {}
 
         self.specview.fit_line.set_data(self.xdata, np.full_like(self.xdata, 0))
 
         self.fit_frame = Frame(self.main_frame)
         self.fit_frame.pack(side="bottom", fill="both", expand=True, pady=2)
 
+        self.peak_frame = LabelFrame(self.fit_frame, text="Pics:")
+        self.peak_frame.pack(side="left", fill="both", expand=True, pady=2)
+
+        self.bkg_frame = LabelFrame(self.fit_frame, text="Fons:")
+        self.bkg_frame.pack(side="right", fill="both", expand=True, pady=2)
+
         if self.specview.header.fit_key != "rawdata":
             self.widgets["name"].set(self.specview.header.fit_key)
 
-            for config in deepcopy(self.specview.header.fit.config).values():
-                self.add_peak(config=config, new=False)
+            for peak_config in deepcopy(self.specview.header.fit.peak_config).values():
+                self.add_peak(config=peak_config, new=False)
+
+            for bkg_config in deepcopy(self.specview.header.fit.bkg_config).values():
+                self.add_bkg(config=bkg_config)
 
         layout: list[tuple[int, int, FitSpecKey]] = [
             (0, 1, "name"),
-            (0, 3, "add"),
-            (0, 4, "fit"),
+            (0, 3, "add_peak"),
+            (0, 4, "add_bkg"),
+            (0, 5, "fit"),
             (1, 1, "r2"),
-            (1, 3, "remove"),
-            (1, 4, "fit_map"),
+            (1, 3, "remove_peak"),
+            (1, 4, "remove_bkg"),
+            (1, 5, "fit_map"),
         ]
 
         for row, col, key in layout:
@@ -342,23 +376,30 @@ class FitSpec(BaseWindow):
     @property
     def bkg(self) -> NDArray[np.float32]:
         """Retorna les dades del fons si està actiu. Si no, retorna un vector nul."""
-        bkg = np.zeros_like(self.ydata, dtype=np.float32)
+        bkg_result = np.zeros_like(self.ydata, dtype=np.float32)
 
-        if self.spectra.bkg_active:
-            bkg = self.spectra.bkg[self.xrange].copy()\
-                if self.specview.header.fit_key == "rawdata"\
-                else self.specview.header.fit.bkg(self.spectra.coords, len(self.spectra.y))[self.xrange].copy()
+        spec = self.spectra
+        header = self.specview.header
 
-            for peak in self.peaks.values():
-                if peak.func.is_bkg:
-                    bkg += peak.ydata(self.xdata)
+        if spec.bkg_active:
+            bkg_result = spec.bkg[self.xrange].copy()\
+                if header.fit_key == "rawdata"\
+                else header.fit.bkg(spec.coords, len(spec.y))[self.xrange].copy()
 
-        return bkg
+            for bkg in self.bkgs.values():
+                bkg_result += bkg.ydata(self.xdata)
+
+        return bkg_result
 
     @property
     def xrange(self) -> slice[int, int, int]:
         """Retorna el rang de dades triat."""
         return self.spectra.xrange
+
+    @property
+    def elements(self) -> dict[str, PeakSpec | BkgSpec]:
+        """Retorna la unió del diccionari de pics i de fons que completa la funció a ajustar."""
+        return self.peaks | self.bkgs
 
     def _create_widgets(self) -> None:
         name = f"Fit{len(self.spectra.fits) + 1}"
@@ -370,20 +411,27 @@ class FitSpec(BaseWindow):
                 init=name,
                 text="Nom:",
                 widget="entry",
-                widget_kwargs={"width": 16},
+                widget_kwargs={"width": 12},
             ),
-            "add": Widget(
+            "add_peak": Widget(
                 key="add",
                 init="Afegir pic",
                 widget="button",
                 widget_kwargs={"width": 12},
                 setter=self.add_peak,
             ),
-            "fit": Widget(
-                key="fit",
-                init="Ajustar pic",
+            "add_bkg": Widget(
+                key="add",
+                init="Afegir fons",
                 widget="button",
                 widget_kwargs={"width": 12},
+                setter=self.add_bkg,
+            ),
+            "fit": Widget(
+                key="fit",
+                init="Ajustar dades",
+                widget="button",
+                widget_kwargs={"width": 14},
                 setter=self.fit_data,
             ),
             "r2": Widget(
@@ -391,20 +439,27 @@ class FitSpec(BaseWindow):
                 var_type=str,
                 text="R²",
                 widget="entry",
-                widget_kwargs={"state": "readonly", "width": 16},
+                widget_kwargs={"state": "readonly", "width": 12},
             ),
-            "remove": Widget(
+            "remove_peak": Widget(
                 key="remove",
                 init="Eliminar pic",
                 widget="button",
                 widget_kwargs={"width": 12},
                 setter=self.remove_peak,
             ),
-            "fit_map": Widget(
-                key="fit_map",
-                init="Ajustar mapa complet",
+            "remove_bkg": Widget(
+                key="remove",
+                init="Eliminar fons",
                 widget="button",
                 widget_kwargs={"width": 12},
+                setter=self.remove_bkg,
+            ),
+            "fit_map": Widget(
+                key="fit_map",
+                init="Ajustar mapa",
+                widget="button",
+                widget_kwargs={"width": 14},
                 setter=self.fit_map,
             ),
         }
@@ -414,64 +469,139 @@ class FitSpec(BaseWindow):
         for peak_plot in self.specview.fit_peaks.values():
             peak_plot.clear()
 
+        header = self.specview.header
+
+        if header.fit_key != "rawdata":
+            self.specview.fit_peaks = {key: PeakView(self.specview.axis, color=PEAK_COLORS[i])
+                for i, key in enumerate(header.fit.peaks)}
+
         self.specview.fit_line.set_data([], [])
 
         self.specview.canvas.draw_idle()
         self.window.destroy()
 
-    def add_peak(self, config: PeakDataConfig | None = None, *, new: bool = True) -> None:
+    def add_peak(self, config: PeakConfig | None = None, *, new: bool = True) -> None:
         """Afig un nou requadre que conté les dades del pic donat. Si no, crea un nou pic.
 
         Parameters
         ----------
-        config: PeakDataConfig | None = None
+        config: PeakConfig | None = None
             Dades de la configuració de l'ajust actual, si existeix.
         new: bool = True
             True: Nou pic. False: Pic ja existent a l'ajust.
 
         """
         i = len(self.peaks)
+        ref = f"P{i + 1}"
 
         if config is None:
-            config = PeakDataConfig(ref=f"P{i + 1}", name=f"P{i + 1}")
+            config = PeakConfig(ref=ref, name=ref)
 
-        row = i % 3
-        col = i // 3
-
-        frame = Frame(self.fit_frame)
-        frame.grid(row=row, column=col, padx=5, pady=5, sticky="nw")
+        frame = self._add_subframe(parent_frame=self.peak_frame, position=i)
 
         peak = PeakSpec(
             config=config,
             frame=frame,
             update_label=self.update_label,
-            update_func_plot=lambda ref, old_bkg, new_bkg: self.update_func_plot(ref, old_bkg=old_bkg, new_bkg=new_bkg),
             refresh_plot=self.refresh_plot)
-        self.peaks[config.ref] = peak
+        self.peaks[ref] = peak
 
         if new:
-            self.specview.fit_peaks[config.ref] = PeakView(self.specview.axis, color=PEAK_COLORS[i])
-            self.set_peak_plot(peak)
+            self.specview.fit_peaks[ref] = PeakView(self.specview.axis, color=PEAK_COLORS[i])
+            self._set_peak_plot(peak)
             self.update_fit()
+
+        if len(self.peaks) == 9:
+            self.widgets["add_peak"].config(state="disabled")
+
+    def add_bkg(self, config: BkgConfig | None = None) -> None:
+        """Afig un nou requadre que conté les dades del pic donat. Si no, crea un nou pic.
+
+        Parameters
+        ----------
+        config: PeakDataConfig | None = None
+            Dades de la configuració de l'ajust actual, si existeix.
+
+        """
+        i = len(self.bkgs)
+
+        ref = f"bkg{i + 1}"
+
+        if config is None:
+            config = BkgConfig(ref=ref, name=ref)
+
+        frame = self._add_subframe(parent_frame=self.bkg_frame, position=i)
+
+        self.bkgs[ref] = BkgSpec(
+            config=config,
+            frame=frame,
+            refresh_plot=self.refresh_plot)
+
+        if len(self.bkgs) == 2:
+            self.widgets["add_bkg"].config(state="disabled")
+
+    @staticmethod
+    def _add_subframe(parent_frame: LabelFrame, position: int) -> Frame:
+        """Afig un subrequadre que permetrà editar els valors d'un element lineal de l'ajust.
+
+        Parameters
+        ----------
+        parent_frame: Frame
+            Requadre pare que contindrà el creat
+        position: int
+            Posició del requadre
+
+        Returns
+        -------
+        frame: Frame
+            Requadre creat
+
+        """
+        row = position % 3
+        col = position // 3
+
+        frame = Frame(parent_frame)
+        frame.grid(row=row, column=col, padx=5, pady=5, sticky="nw")
+
+        return frame
 
     def remove_peak(self) -> None:
         """Elimina el pic triat i els objectes associats."""
-        if not self.peaks:
+        if len(self.peaks) == 9:
+            self.widgets["add_peak"].config(state="active")
+
+        self._remove_last_item(self.peaks)
+
+        _, peak_plot = self.specview.fit_peaks.popitem()
+        peak_plot.remove()
+
+        self.update_fit()
+
+    def remove_bkg(self) -> None:
+        """Elimina el fons triat i actualitza el gràfic."""
+        if len(self.bkgs) == 2:
+            self.widgets["add_bkg"].config(state="active")
+
+        self._remove_last_item(self.bkgs)
+        self.refresh_plot()
+
+    @staticmethod
+    def _remove_last_item[T: PeakSpec | BkgSpec](elements: dict[str, T]) -> None:
+        """Elimina l'últim element del diccionari i el requadre que té associat.
+
+        Parameters
+        ----------
+        elements: dict[str, ElementData]
+            Diccionari del que s'elimina l'últim element.
+
+        """
+        if not elements:
             return
 
-        _, peak = self.peaks.popitem()
-        peak.frame.destroy()
+        _, element = elements.popitem()
+        element.frame.destroy()
 
-        if peak.func.is_bkg:
-            self.refresh_plot()
-        else:
-            _, peak_plot = self.specview.fit_peaks.popitem()
-            peak_plot.remove()
-            self.update_fit()
-
-        self.specview.canvas.draw_idle()
-
-    def get_label_coords(self, params: dict[str, DefaultParameter]) -> tuple[float, float]:
+    def _get_label_coords(self, params: dict[str, DefaultParameter]) -> tuple[float, float]:
         """Obté les coordenades de l'etiqueta del segons els paràmetres del pic donat.
 
         Parameters
@@ -493,7 +623,7 @@ class FitSpec(BaseWindow):
 
         return x0, y0
 
-    def set_peak_plot(self, peak: PeakSpec) -> None:
+    def _set_peak_plot(self, peak: PeakSpec) -> None:
         """Actualitza els vèrtexs de l'àrea acolorida d'un pic.
 
         Parameters
@@ -507,7 +637,7 @@ class FitSpec(BaseWindow):
         self.specview.fit_peaks[peak.ref].update(
             verts=get_verts(self.xdata, ydata, self.bkg),
             label_text=peak.name,
-            label_coords=self.get_label_coords(peak.params))
+            label_coords=self._get_label_coords(peak.params))
 
     def update_label(self, ref: str, name: str, value: float) -> None:
         """Actualitza l'etiqueta del pic cada vegada que es canvia de nom.
@@ -524,28 +654,6 @@ class FitSpec(BaseWindow):
         """
         self.specview.fit_peaks[ref].update_text(name, value)
 
-    def update_func_plot(self, ref: str, *, old_bkg: bool, new_bkg: bool) -> None:
-        """Actualitza la gràfica quan un pic canvia de tipus.
-
-        Parameters
-        ----------
-        ref: str
-            Referència del pic
-        old_bkg: bool
-            True: Fons (Abans de canviar de funció). False: Pic (Abans de canviar de funció)
-        new_bkg: bool
-            True: Fons (Després de canviar de funció). False: Pic (Després de canviar de funció)
-
-        """
-        if new_bkg != old_bkg:
-            if new_bkg:
-                peak_plot = self.specview.fit_peaks.pop(ref)
-                peak_plot.remove()
-            else:
-                self.specview.fit_peaks[ref] = PeakView(self.specview.axis, color=PEAK_COLORS[len(self.peaks)])
-
-        self.refresh_plot()
-
     def update_bkg(self) -> None:
         """Actualitza el fons de la gràfica."""
         background = np.zeros_like(self.spectra.y, dtype=np.float32)
@@ -556,7 +664,7 @@ class FitSpec(BaseWindow):
         """Actualitza les dades de la línia d'ajust."""
         ydata = np.full(self.xdata.shape, 0, dtype=np.float32)
 
-        for peak in self.peaks.values():
+        for peak in self.elements.values():
             ydata += peak.ydata(self.xdata)
 
         self.specview.fit_line.set_data(self.xdata, ydata)
@@ -567,10 +675,7 @@ class FitSpec(BaseWindow):
         self.update_bkg()
 
         for peak in self.peaks.values():
-            if peak.func.is_bkg:
-                continue
-
-            self.set_peak_plot(peak)
+            self._set_peak_plot(peak)
 
         self.update_fit()
         self.specview.canvas.draw_idle()
@@ -584,7 +689,7 @@ class FitSpec(BaseWindow):
             Si l'ajust ha fallat
 
         """
-        model, init_params = self.fit_init(self.peaks)
+        model, init_params = self.fit_init(self.elements)
         spec = self.spectra
         fit = self.specview.header.fit_key
 
@@ -603,10 +708,10 @@ class FitSpec(BaseWindow):
         yfit = model(self.xdata, params)
         r2 = get_r2(ydata, yfit)
 
-        for ref, peak in self.peaks.items():
-            for par_name, par in peak.params.items():
+        for ref, element in self.elements.items():
+            for par_name, par in element.params.items():
                 par.value = round(params[f"{ref}_{par_name}"].value, 3)
-                peak.par_widgets[par_name]["value"].set(par.value)
+                element.par_widgets[par_name]["value"].set(par.value)
 
         self.widgets["r2"].set(str(round(r2, 4)))
         self.refresh_plot()
@@ -614,10 +719,9 @@ class FitSpec(BaseWindow):
     def fit_map(self) -> None:
         """Inicia l'ajust dels espectres de tots els píxels del mapa."""
         total = self.dim[0] * self.dim[1]
-        fit_name = self.widgets["name"].get()
 
         progress = Progress(self.window, title="Ajustant mapa", maximum=total)
-        threading.Thread(target=self._fit_map_thread, args=(fit_name, progress), daemon=True).start()
+        threading.Thread(target=self._fit_map_thread, args=(self.widgets["name"].get(), progress), daemon=True).start()
 
     def _fit_map_thread(self, fit_name: str, progress: Progress) -> None:
         """Crea i calcula el resultat de l'ajust del mapa d'espectres.
@@ -635,7 +739,7 @@ class FitSpec(BaseWindow):
             Si pics marcats com a resolubles tenen límits del centre (x0) infinits
 
         """
-        model, init_params = self.fit_init(self.peaks)
+        model, init_params = self.fit_init(self.elements)
         params = init_params.copy()
         peakrange = self._create_peak_ranges(params)
 
@@ -665,21 +769,25 @@ class FitSpec(BaseWindow):
         fit = self.specview.header.fit_key
         bkgdata = self.spectra.bkgdata if fit == "rawdata" else self.spectra.fits[fit].bkgdata
 
-        peaks: dict[str, PeakData] = {}
+        void_array = np.full(self.dim, np.nan, dtype=np.float32)
 
-        for peak in self.peaks.values():
-            peaks[peak.ref] = PeakData(
-                ref=peak.ref,
-                name=peak.name,
-                function=peak.function,
-                is_bkg=peak.func.is_bkg)
+        peaks = {peak.ref: PeakData(
+            ref=peak.ref,
+            name=peak.name,
+            function=peak.function,
+            params={key: void_array.copy() for key in peak.params})
+            for peak in self.peaks.values()}
 
-            for par in peak.params:
-                peaks[peak.ref].params[par] = np.full(self.spectra.ydata.shape[:2], np.nan, dtype=float)
+        bkgs = {bkg.ref: BkgData(
+            ref=bkg.ref,
+            name=bkg.name,
+            function=bkg.function,
+            params={key: void_array.copy() for key in bkg.params})
+            for bkg in self.bkgs.values()}
 
-        r2_value = np.full(self.spectra.ydata.shape[:2], np.nan, dtype=float)
+        r2_value = void_array
 
-        config = {peak.ref: PeakDataConfig(
+        peak_config = {peak.ref: PeakConfig(
             ref=peak.ref,
             name=peak.name,
             function=peak.function,
@@ -687,14 +795,24 @@ class FitSpec(BaseWindow):
             params={key: replace(param) for key, param in peak.params.items()})
             for peak in self.peaks.values()}
 
+        bkg_config = {bkg.ref: BkgConfig(
+            ref=bkg.ref,
+            name=bkg.name,
+            function=bkg.function,
+            params={key: replace(param) for key, param in bkg.params.items()})
+            for bkg in self.bkgs.values()}
+
         return FitData(
             name=self.widgets["name"].get(),
             units=self.spectra.units,
             r2=r2_value,
             xrange=self.xrange,
-            config=config,
+            peaks=peaks,
+            bkgs=bkgs,
+            peak_config=peak_config,
+            bkg_config=bkg_config,
             bkgdata=bkgdata,
-            peaks=peaks)
+            )
 
     def _create_peak_ranges(self, init_params: ParametersProtocol)\
                              -> dict[str, slice[int, int, int]] | None:
@@ -714,7 +832,7 @@ class FitSpec(BaseWindow):
         peak_ranges: dict[str, slice[int, int, int]] = {}
 
         for key, peak in self.peaks.items():
-            if peak.func.is_bkg or not peak.unique:
+            if not peak.unique:
                 continue
 
             x0 = peak.params["x0"]
@@ -782,8 +900,8 @@ class FitSpec(BaseWindow):
 
         params = init_params.copy()
 
-        for i in range(spectra.shape[0]):
-            for j in range(spectra.shape[1]):
+        for i in range(self.dim[0]):
+            for j in range(self.dim[1]):
                 # Comprovar cancel·lació
                 if progress.cancelled():
                     progress.finish("Operació cancel·lada")
@@ -811,19 +929,38 @@ class FitSpec(BaseWindow):
                 yfit = model(self.xdata, fit_params)
                 r2 = get_r2(ydata, yfit)
 
-                if r2 < 0.5:
+                if not r2 >= 0.5:
                     params = init_params.copy()
                     continue
 
                 params = fit_params
-
-                for name, peak in self.peaks.items():
-                    for par_name in peak.params:
-                        fit_result.peaks[peak.ref].params[par_name][i, j] = params[f"{name}_{par_name}"].value
+                self._save_fit_params(fit_result, fit_params, i, j)
 
                 fit_result.r2[i, j] = r2
 
         return fit_result
+
+    def _save_fit_params(self, fit_result: FitData, fit_params: ParametersProtocol, i: int, j: int) -> None:
+        """Guarda els paràmetres de l'ajust en les dades del resultat.
+
+        Parameters
+        ----------
+        fit_result: FitData
+            Classe que contindrà el resultat de l'ajust
+        fit_params: ParametersProtocol
+            Paràmetres en format lmfit de l'ajust
+        i: int
+            Columna de la matriu
+        j: int
+            Fila de la matriu
+
+        """
+        for specs, results in ((self.peaks, fit_result.peaks), (self.bkgs, fit_result.bkgs)):
+            for name, spec in specs.items():
+                result_params = results[spec.ref].params
+
+                for par_name in spec.params:
+                    result_params[par_name][i, j] = fit_params[f"{name}_{par_name}"].value
 
     def _fit_map_finish(self, name: str, progress: Progress) -> None:
         """Selecciona el nou ajust per a mostrar-lo en pantalla i tanca la finestra de progrés.
@@ -846,14 +983,14 @@ class FitSpec(BaseWindow):
         progress.finish()
 
     @staticmethod
-    def fit_init(peaks: dict[str, PeakSpec]) ->\
+    def fit_init(elements: dict[str, PeakSpec | BkgSpec]) ->\
                  tuple[Callable[[NDArray[np.float32], ParametersProtocol], NDArray[np.float32]],
                            ParametersProtocol]:
         """Inicia la funció model i el paràmetres amb què es faran l'ajust.
 
         Parameters
         ----------
-        peaks: dict[str, PeakSpec]
+        elements: dict[str, PeakSpec | BkgSpec]
             Diccionari amb els pics creats.
 
         Returns
@@ -864,15 +1001,15 @@ class FitSpec(BaseWindow):
             Paràmetres lmfit per a fer la funció
 
         """
-        funcs = {ref: peak.func for ref, peak in peaks.items()}
+        funcs = {ref: peak.func for ref, peak in elements.items()}
 
         model = linear_combination(funcs)
 
         params = Parameters()
-        for ref, peak in peaks.items():
+        for ref, peak in elements.items():
             for par_name, par in peak.params.items():
                 params.add(
-                    f"{ref}_{par_name}",
+                    name=f"{ref}_{par_name}",
                     value=par.value,
                     min=par.min,
                     max=par.max,

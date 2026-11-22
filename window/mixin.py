@@ -8,7 +8,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
     from typing_extensions import TypeForm
 
-    from classes.data import ChannelData, FitData, PeakData, SpecData
+    from classes.data import BkgData, ChannelData, FitData, PeakData, SpecData
     from classes.protocols import GestorProtocol
     from classes.views import FileView
     from window.widgets import GenericWidgets
@@ -332,7 +332,7 @@ class SpecMixin:
         self.spectra = spectra
 
         self._fit: FitData | None = None
-        self._peak: PeakData | None = None
+        self._peak: PeakData | BkgData | None = None
         self._parameter: NDArray[np.float32] | None = None
 
         self.fit_key: str = "rawdata"
@@ -388,8 +388,8 @@ class SpecMixin:
         self.fit_key = value
 
         # Seleccionem el primer pic
-        if self.fit.peaks:
-            self._peak = next(iter(self.fit.peaks.values()))
+        if self.fit.elements:
+            self._peak = next(iter(self.fit.elements.values()))
             self.peak_key = self._peak.ref
 
             if self.parameter_key is not None and self.parameter_key in self.peak.parameter_names:
@@ -401,7 +401,7 @@ class SpecMixin:
         self.update_peaks()
 
     @property
-    def peak(self) -> PeakData:
+    def peak(self) -> PeakData | BkgData:
         """Retorna el pic corresponent si existeix. En el cas d'haver triat l'opció rawdata, passa a ser None.
 
         Returns
@@ -439,10 +439,10 @@ class SpecMixin:
             self._select_r2()
             return
 
-        if value not in self.fit.peaks:
+        if value not in self.fit.elements:
             return
 
-        self._peak = self.fit.peaks[value]
+        self._peak = self.fit.elements[value]
         self.peak_key = value
 
         # Conservem el paràmetre si existeix en el nou pic
@@ -502,7 +502,7 @@ class SpecMixin:
 
     def update_peaks(self) -> None:
         """Actualitza les opcions del giny peak."""
-        dict_peaks = {peak.name: ref for ref, peak in self.fit.peaks.items()}
+        dict_peaks = {peak.name: ref for ref, peak in self.fit.elements.items()}
         if self.include_r2:
             dict_peaks["r2"] = "r2"
 

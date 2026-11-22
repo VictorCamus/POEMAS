@@ -1,6 +1,6 @@
 """Funcions matemàtiques estàndard emprades principalment per al càlcul d'ajusts."""
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -253,9 +253,8 @@ class DefaultFunction:
 
     model: Callable[[NDArray[np.float32], dict[str, float]], NDArray[np.float32]]
     params: tuple[str, ...]
-    is_bkg: bool = False
     prepare_params: Callable[[FuncParams], dict[str, float]] | None = None
-    derived_params: dict[str, DerivedParameter] | None = None
+    derived_params: dict[str, DerivedParameter] = field(default_factory=dict)
 
     def evaluate(self, xdata: NDArray[np.float32], params: dict[str, float]) -> NDArray[np.float32]:
         """Avalua el model amb els paràmetres indicats i transforma els paràmetres si és necessari.
@@ -302,7 +301,7 @@ class DefaultParameter:
 
 type DerivedParameter = Callable[[Mapping[str, NDArray[np.float32]]], NDArray[np.float32]]
 
-DEFAULT_FUNCS: Mapping[str, DefaultFunction] = {
+DEFAULT_PEAKS: dict[str, DefaultFunction] = {
     "Gaussiana": DefaultFunction(
         model=_gaussian,
         params=("x0", "sigma", "amp"),
@@ -338,23 +337,24 @@ DEFAULT_FUNCS: Mapping[str, DefaultFunction] = {
             "FWHM": lambda p: np.asarray(np.vectorize(_emg_fwhm_scalar)(p),
             dtype=np.float32),
             "Àrea": _emg_area}),
+}
+
+DEFAULT_BKGS: dict[str, DefaultFunction] = {
     "Exp. Decay": DefaultFunction(
         model=_exp_decay,
-        params=("tau", "amp"),
-        is_bkg=True),
+        params=("tau", "amp")),
     "Poly0": DefaultFunction(
         model=_poly0,
-        params=("a0",),
-        is_bkg=True),
+        params=("a0",)),
     "Poly1": DefaultFunction(
         model=_poly1,
-        params=("a0", "a1"),
-        is_bkg=True),
+        params=("a0", "a1")),
     "Poly2": DefaultFunction(
         model=_poly2,
-        params=("a0", "a1", "a2"),
-        is_bkg=True),
+        params=("a0", "a1", "a2")),
 }
+
+DEFAULT_FUNCS = DEFAULT_PEAKS | DEFAULT_BKGS
 
 DEFAULT_PARAMS: dict[str, DefaultParameter] = {
     "x0": DefaultParameter(color="viridis"),

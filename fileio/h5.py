@@ -1,9 +1,8 @@
 """Lector i escriptor de fitxers H5 i sessions HDF5."""
 
-import annotationlib
 from dataclasses import fields, is_dataclass
 from types import UnionType
-from typing import TYPE_CHECKING, Union, cast, get_args, get_origin
+from typing import TYPE_CHECKING, Union, cast, get_args, get_origin, get_type_hints
 
 import h5py
 import numpy as np
@@ -147,11 +146,7 @@ def read_data(group: h5py.Group, fileclass: type) -> dict[str, object]:
         No hi ha cap anotació per a un atribut de la classe
 
     """
-    annotations = annotationlib.get_annotations(
-        fileclass,
-        format=annotationlib.Format.VALUE,
-    )
-
+    annotations = get_type_hints(fileclass)
     data: dict[str, object] = {}
 
     # Atributs HDF5.

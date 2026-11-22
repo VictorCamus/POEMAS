@@ -1,7 +1,7 @@
 """Arxiu que conté les classes que emmagatzemen les dades de cada fitxer, amb les corresponents subclasses."""
 
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 import numpy as np
 
@@ -12,7 +12,7 @@ from classes.protocols import ColorBool, SpecUnits  # ruff: ignore[typing-only-f
 from drawing.colormap import cmaps
 from process.basics import find_nearest, set_lims
 from process.converter import coords_to_pixel
-from process.mathfuncs import DEFAULT_FUNCS, DEFAULT_PARAMS, DefaultFunction, DefaultParameter
+from process.mathfuncs import DEFAULT_BKGS, DEFAULT_PARAMS, DEFAULT_PEAKS, DefaultFunction, DefaultParameter
 
 if TYPE_CHECKING:
     from typing import Literal
@@ -204,9 +204,23 @@ class FitData:
     units: SpecUnits
     r2: NDArray[np.float32]
     xrange: IntSlice
-    config: dict[str, PeakDataConfig]
-    bkgdata: NDArray[np.uint16 | np.uint32] | None = None
+    peak_config: dict[str, PeakConfig]
+    bkg_config: dict[str, BkgConfig]
     peaks: dict[str, PeakData] = field(default_factory=dict)
+    bkgs: dict[str, BkgData] = field(default_factory=dict)
+    bkgdata: NDArray[np.uint16 | np.uint32] | None = None
+
+    @property
+    def elements(self) -> dict[str, PeakData | BkgData]:
+        """Retorna la unió dels diccionaris pics i fons.
+
+        Returns
+        -------
+        elements: dict[str, PeakData | BkgData]
+            Diccionari unió
+
+        """
+        return self.peaks | self.bkgs
 
     def bkg(self, coords: tuple[int, int], nzeros: int) -> NDArray[np.float32]:
         """Retorna el fons calculat per algorismes de suavitzat d'un píxel concret. Si no, retorna un vector buit.
@@ -231,19 +245,21 @@ class FitData:
 
 
 @dataclass
-class PeakData:
-    """Emmagatzema les dades de cada pic (o fons) ajustat."""
+class ElementData:
+    """Emmagatzema les dades d'un element lineal (pic o fons) de l'ajust."""
 
     ref: str
     name: str
+    function: str = ""
+
     params: dict[str, NDArray[np.float32]] = field(default_factory=dict)
-    function: str = "Gaussiana"
-    is_bkg: bool = False
+
+    FUNCTIONS: ClassVar[dict[str, DefaultFunction]]
 
     @property
     def func(self) -> DefaultFunction:
         """Retorna la classe que controla les operacions de la funció donada."""
-        return DEFAULT_FUNCS[self.function]
+        return self.FUNCTIONS[self.function]
 
     def ydata(self, xdata: NDArray[np.float32], coords: tuple[int, int]) -> NDArray[np.float32]:
         """Retorna l'ajust corresponent amb un dels píxels del mapa.
@@ -274,13 +290,7 @@ class PeakData:
             Llista amb les claus
 
         """
-        names = list(self.params)
-
-        if self.func.derived_params is not None:
-            derived = self.func.derived_params
-            names.extend(derived)
-
-        return names
+        return [*self.params, *self.func.derived_params]
 
     def get_parameter(self, name: str) -> NDArray[np.float32]:
         """Retorna el valor d'un paràmetre derivat a partir dels obtinguts per l'ajust.
@@ -305,23 +315,39 @@ class PeakData:
             return self.params[name]
 
         derived = self.func.derived_params
+        if self.func.derived_params and name in derived:
+            return derived[name](self.params)
 
-        if derived is None or name not in derived:
-            msg = f"El paràmetre {name!r} no està disponible per a la funció {self.function!r}"
-            raise KeyError(msg)
-
-        return derived[name](self.params)
+        msg = f"El paràmetre {name!r} no està disponible per a la funció {self.function!r}"
+        raise KeyError(msg)
 
 
 @dataclass
-class PeakDataConfig:
+class PeakData(ElementData):
+    """Emmagatzema les dades de cada pic (o fons) ajustat."""
+
+    function: str = "Gaussiana"
+    FUNCTIONS: ClassVar[dict[str, DefaultFunction]] = DEFAULT_PEAKS
+
+
+@dataclass
+class BkgData(ElementData):
+    """Emmagatzema les dades de cada pic (o fons) ajustat."""
+
+    function: str = "Poly0"
+    FUNCTIONS: ClassVar[dict[str, DefaultFunction]] = DEFAULT_BKGS
+
+
+@dataclass
+class ElementConfig:
     """Emmagatzema la configuració inicial de cada pic (o fons) de l'ajust."""
 
     ref: str = ""
     name: str = ""
-    function: str = "Gaussiana"
-    unique: bool = False
+    function: str = ""
     params: dict[str, DefaultParameter] = field(default_factory=dict)
+
+    FUNCTIONS: ClassVar[dict[str, DefaultFunction]]
 
     def __post_init__(self) -> None:
         """Crea els paràmetres per defecte si no existeixen."""
@@ -331,7 +357,7 @@ class PeakDataConfig:
     @property
     def func(self) -> DefaultFunction:
         """Retorna la classe que controla les operacions de la funció donada."""
-        return DEFAULT_FUNCS[self.function]
+        return self.FUNCTIONS[self.function]
 
     def update_function(self, func_key: str) -> None:
         """Canvia la funció i conserva els paràmetres compatibles.
@@ -341,8 +367,17 @@ class PeakDataConfig:
         func_key: str
             Clau de la funció
 
+        Raises
+        ------
+        ValueError:
+            Si la funció seleccionada no està disponible.
+
         """
-        new_func = DEFAULT_FUNCS[func_key]
+        if func_key not in self.FUNCTIONS:
+            msg = f"Funció no disponible: {func_key}"
+            raise ValueError(msg)
+
+        new_func = self.FUNCTIONS[func_key]
         old_params = self.params
 
         self.params = {name: (replace(old_params[name]) if name in old_params else replace(DEFAULT_PARAMS[name]))
@@ -367,6 +402,25 @@ class PeakDataConfig:
         values = {name: param.value for name, param in self.params.items()}
 
         return self.func.evaluate(xdata, values)
+
+
+@dataclass
+class PeakConfig(ElementConfig):
+    """Configuració específica d'un pic."""
+
+    function: str = "Gaussiana"
+    unique: bool = False
+
+    FUNCTIONS: ClassVar[dict[str, DefaultFunction]] = DEFAULT_PEAKS
+
+
+@dataclass
+class BkgConfig(ElementConfig):
+    """Configuració específica d'un fons."""
+
+    function: str = "Poly0"
+
+    FUNCTIONS: ClassVar[dict[str, DefaultFunction]] = DEFAULT_BKGS
 
 
 @dataclass

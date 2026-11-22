@@ -127,9 +127,9 @@ class GestorImages(BaseMenu):
             spectra.bkgdata = transform_matrix(spectra.bkgdata, rot=rot, flip=flip)
 
         for fit in spectra.fits.values():
-            for peak in fit.peaks.values():
-                for name, par in peak.params.items():
-                    peak.params[name] = transform_matrix(par, rot=rot, flip=flip)
+            for element in fit.elements.values():
+                for name, par in element.params.items():
+                    element.params[name] = transform_matrix(par, rot=rot, flip=flip)
 
             fit.r2 = transform_matrix(fit.r2, rot=rot, flip=flip)
 
