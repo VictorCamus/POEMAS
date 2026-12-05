@@ -1,7 +1,7 @@
 """Converteix la icona a format .ico."""
 from PIL import Image
 
-image = Image.open("POEMAS.png").convert("RGBA")
+image = Image.open("image.png").convert("RGBA")
 
 # Redimensionar mantenint la proporció
 image.thumbnail((256, 256), Image.Resampling.LANCZOS)
@@ -19,7 +19,7 @@ icon.alpha_composite(image, position)
 
 # Generar la icona amb diverses resolucions
 icon.save(
-    "poemas.ico",
+    "icon.ico",
     format="ICO",
     sizes=[
         (16, 16),

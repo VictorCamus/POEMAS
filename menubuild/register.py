@@ -10,7 +10,7 @@ from .menu_spec import GestorSpec
 from .menu_stats import GestorStats
 
 if TYPE_CHECKING:
-    from POEMAS import Aplicacio as App
+    from main import Aplicacio as App
 
     from .base import BaseMenu
 

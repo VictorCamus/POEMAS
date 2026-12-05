@@ -10,7 +10,7 @@ set "SYNC_ARGS=--no-dev"
 
 if /I "%~1"=="dev" (
     set "INSTALL_MODE=desenvolupador"
-    set "SYNC_ARGS=--group dev"
+    set "SYNC_ARGS="
 ) else if not "%~1"=="" (
     echo Us: %~nx0 [dev]
     echo.
@@ -38,22 +38,22 @@ REM ============================================================
 REM CONFIGURACIO DEL PROJECTE
 REM ============================================================
 
-REM Nom del projecte = nom de la carpeta actual
-for %%I in ("%CD%") do set "PROJECT_NAME=%%~nxI"
+REM Detectar automaticament la carpeta del projecte
+for %%I in ("%~dp0.") do set "PROJECT_DIR=%%~fI"
 
-REM Entorn virtual fora de OneDrive
+REM Entorns virtuals centralitzats
 set "VENV_HOME=%USERPROFILE%\.virtualenvs"
-set "VENV_PATH=%VENV_HOME%\%PROJECT_NAME%"
 
-REM Fer que uv utilitze esta ruta també en aquesta sessio
-set "UV_PROJECT_ENVIRONMENT=%VENV_PATH%"
+REM Python provisional per llegir TOML (necessita >= 3.11)
+set "BOOTSTRAP_PYTHON=3.11"
 
-REM Ruta on instal·larem uv si no esta disponible
+REM Ruta de uv
 set "UV_INSTALL_DIR=%USERPROFILE%\.local\bin"
 set "UV=%UV_INSTALL_DIR%\uv.exe"
 
-REM Fer que uv utilitze este entorn per a este projecte
-set "UV_PROJECT_ENVIRONMENT=%VENV_PATH%"
+REM Treballar sempre des de la carpeta del projecte
+pushd "%PROJECT_DIR%" >nul
+
 
 REM ============================================================
 REM 1. COMPROVAR / INSTAL·LAR UV
@@ -61,9 +61,6 @@ REM ============================================================
 
 echo Comprovant uv...
 echo.
-
-set "UV_INSTALL_DIR=%USERPROFILE%\.local\bin"
-set "UV=%UV_INSTALL_DIR%\uv.exe"
 
 if not exist "%UV%" (
     echo uv no esta instal·lat.
@@ -123,17 +120,81 @@ if not exist "%CD%\uv.lock" (
 
 
 REM ============================================================
-REM 3. INSTAL·LAR PYTHON 3.14
+REM 3. LLEGIR CONFIGURACIO DEL PROJECTE
 REM ============================================================
 
-echo Instal·lant / comprovant Python 3.14...
+echo Llegint configuracio de pyproject.toml...
 echo.
 
-"%UV%" python install 3.14
+set "CONFIG_OUTPUT=%TEMP%\project-config.tmp"
+
+"%UV%" run --no-project --python 3.11 "%PROJECT_DIR%\read_config.py" "%PROJECT_DIR%\pyproject.toml" > "%CONFIG_OUTPUT%"
 
 if errorlevel 1 (
-    echo.
-    echo ERROR: No s'ha pogut instal·lar Python 3.14.
+    echo ERROR: No s'ha pogut llegir pyproject.toml.
+    type "%CONFIG_OUTPUT%"
+    del "%CONFIG_OUTPUT%"
+    pause
+    exit /b 1
+)
+
+echo Configuracio llegida:
+type "%CONFIG_OUTPUT%"
+echo.
+
+for /f "usebackq tokens=1,* delims==" %%A in ("%CONFIG_OUTPUT%") do (
+    set "%%A=%%B"
+)
+
+del "%CONFIG_OUTPUT%"
+
+echo PROJECT_ID: [%PROJECT_ID%]
+echo APP_TITLE: [%APP_TITLE%]
+echo PYTHON_VERSION: [%PYTHON_VERSION%]
+
+if not defined PROJECT_ID (
+    echo ERROR: No s'ha definit PROJECT_ID.
+    pause
+    exit /b 1
+)
+
+if not defined APP_TITLE (
+    echo ERROR: No s'ha definit APP_TITLE.
+    pause
+    exit /b 1
+)
+
+if not defined PYTHON_VERSION (
+    echo ERROR: No s'ha definit PYTHON_VERSION.
+    pause
+    exit /b 1
+)
+
+REM Configuracio derivada
+set "APP_NAME=%APP_TITLE%"
+set "VENV_PATH=%VENV_HOME%\%PROJECT_ID%"
+
+REM Configurar uv per a esta execucio
+set "UV_PROJECT_ENVIRONMENT=%VENV_PATH%"
+
+echo.
+echo Projecte: %PROJECT_ID%
+echo Aplicacio: %APP_TITLE%
+echo Python: %PYTHON_VERSION%
+echo Entorn: %VENV_PATH%
+echo.
+
+REM ============================================================
+REM 4. INSTAL·LAR PYTHON
+REM ============================================================
+
+echo Instal·lant / comprovant Python %PYTHON_VERSION%...
+echo.
+
+"%UV%" python install %PYTHON_VERSION%
+
+if errorlevel 1 (
+    echo ERROR: No s'ha pogut instal·lar Python.
     pause
     exit /b 1
 )
@@ -142,7 +203,7 @@ echo.
 
 
 REM ============================================================
-REM 4. CREAR / SINCRONITZAR L'ENTORN VIRTUAL
+REM 5. CREAR / SINCRONITZAR L'ENTORN VIRTUAL
 REM ============================================================
 
 if not exist "%VENV_HOME%" (
@@ -162,7 +223,7 @@ echo.
 echo Sincronitzant dependències del mode %INSTALL_MODE%...
 echo.
 
-"%UV%" sync --locked %SYNC_ARGS% --python 3.14
+"%UV%" sync --locked %SYNC_ARGS% --python %PYTHON_VERSION%
 
 if errorlevel 1 (
     echo.
@@ -174,7 +235,7 @@ if errorlevel 1 (
 
 
 REM ============================================================
-REM 5. CREAR DRECERA DE L'ESCRIPTORI
+REM 6. CREAR DRECERA DE L'ESCRIPTORI
 REM ============================================================
 
 echo Creant drecera...
@@ -186,19 +247,20 @@ for /f "usebackq delims=" %%i in (`
     set "DESKTOP=%%i"
 )
 
-set "PYTHON=%VENV_PATH%\Scripts\pythonw.exe"
-set "TARGET=%CD%\POEMAS.py"
-set "SHORTCUT=%DESKTOP%\POEMAS.lnk"
-set "ICON=%CD%\POEMAS.ico"
+set "PYTHON_EXE=%VENV_PATH%\Scripts\python.exe"
+set "PYTHONW_EXE=%VENV_PATH%\Scripts\pythonw.exe"
 
+set "TARGET=%PROJECT_DIR%\main.py"
+set "SHORTCUT=%DESKTOP%\%APP_NAME%.lnk"
+set "ICON=%PROJECT_DIR%\icon.ico"
 
 powershell -NoProfile -Command ^
 "$s = New-Object -ComObject WScript.Shell; ^
  $l = $s.CreateShortcut('%SHORTCUT%'); ^
- $l.TargetPath = '%PYTHON%'; ^
- $l.Arguments = '\"%TARGET%\"'; ^
- $l.WorkingDirectory = '%CD%'; ^
- $l.IconLocation = $env:ICON; ^
+ $l.TargetPath = '%PYTHONW_EXE%'
+ $l.Arguments = '"%TARGET%"'
+ $l.WorkingDirectory = '%PROJECT_DIR%'
+ $l.IconLocation = $env:ICON
  $l.Save()"
 
 if errorlevel 1 (
@@ -206,6 +268,33 @@ if errorlevel 1 (
     echo AVIS: No s'ha pogut crear la drecera.
 ) else (
     echo Drecera creada correctament.
+)
+
+
+
+REM ============================================================
+REM 7. CONFIGURAR VS CODIUM (NOMÉS DESENVOLUPADORS)
+REM ============================================================
+
+if /I "%INSTALL_MODE%"=="desenvolupador" (
+
+    echo Configurant VS Codium...
+    echo.
+
+    powershell -NoProfile -ExecutionPolicy Bypass ^
+        -File "%PROJECT_DIR%\setup-vscode.ps1" ^
+        -ProjectName "%PROJECT_ID%" ^
+        -ProjectDir "%PROJECT_DIR%" ^
+        -VenvPath "%VENV_PATH%" ^
+        -PythonExe "%PYTHON_EXE%"
+
+    if errorlevel 1 (
+        echo.
+        echo AVIS: No s'ha pogut configurar VS Codium.
+    )
+
+) else (
+    echo Ometent configuracio de VS Codium.
 )
 
 echo.

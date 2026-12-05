@@ -9,7 +9,7 @@ if TYPE_CHECKING:
 
     from classes.protocols import GestorProtocol
     from classes.views import FileView
-    from POEMAS import Aplicacio as App
+    from main import Aplicacio as App
     from window.builder import BaseWindow
 
 

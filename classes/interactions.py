@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from classes.data import GeometryData
     from classes.protocols import NotebookProtocol, TkCanvasProtocol
     from classes.views import FileView, MapView
-    from POEMAS import Aplicacio as App
+    from main import Aplicacio as App
 
 
 class AppInteraction:

@@ -1,7 +1,7 @@
 [project]
-name = "poemas-repository"
+name = "poemas"
 version = "0.1.0"
-description = "POEMAS Repository"
+description = "POEMAS"
 requires-python = ">=3.14, <3.15"
 dependencies = [
     "h5py>=3.16,<4",
@@ -12,6 +12,10 @@ dependencies = [
     "pywin32>=312; sys_platform == 'win32'",
     "scipy>=1.16",
 ]
+
+[tool.app]
+title = "POEMAS"
+python-version = "3.14"
 
 [dependency-groups]
 dev = [
